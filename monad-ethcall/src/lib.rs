@@ -20,14 +20,16 @@ use std::{
 };
 
 use alloy_consensus::{Header, Transaction as _, TxEnvelope};
-use alloy_eips::eip2718::Encodable2718;
+use alloy_eips::{eip2718::Encodable2718, eip4895::Withdrawal};
 use alloy_primitives::{Address, Bytes, B256, U256, U64};
-use alloy_rlp::Encodable;
+use alloy_rlp::{encode_iter, encode_list, Encodable};
 use alloy_sol_types::decode_revert_reason;
 use bindings::monad_executor_result;
 use futures::channel::oneshot::{channel, Sender};
 use serde::{Deserialize, Serialize};
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
+
+use crate::bindings::{add_override_address, monad_block_override, monad_state_override};
 
 #[allow(dead_code, non_camel_case_types, non_upper_case_globals)]
 pub mod bindings {
@@ -72,7 +74,7 @@ impl EthCallExecutor {
         node_lru_max_mem: u64,
         triedb_path: &Path,
     ) -> Self {
-        monad_cxx::init_cxx_logging(tracing::Level::WARN);
+        monad_cxx::init_cxx_logging(tracing::Level::TRACE);
 
         let dbpath = CString::new(triedb_path.to_str().expect("invalid path"))
             .expect("failed to create CString");
@@ -188,6 +190,24 @@ pub struct RevertCallResult {
     pub trace: Vec<u8>,
 }
 
+#[derive(Clone, Debug)]
+pub enum SimulateResult {
+    Success(SuccessSimulateResult),
+    Failure(FailureSimulateResult),
+}
+
+#[derive(Clone, Debug)]
+pub struct SuccessSimulateResult {
+    pub output_data: Vec<u8>,
+}
+
+#[derive(Clone, Debug)]
+pub struct FailureSimulateResult {
+    pub error_code: EthCallResult,
+    pub message: String,
+    pub data: Option<String>,
+}
+
 pub struct SenderContext {
     sender: Sender<*mut monad_executor_result>,
 }
@@ -208,53 +228,9 @@ pub unsafe extern "C" fn eth_call_submit_callback(
 
 pub type StateOverrideSet = HashMap<Address, StateOverrideObject>;
 
-pub struct EthCallRequest<'a> {
-    pub chain_id: ChainId,
-    pub transaction: &'a TxEnvelope,
-    pub block_header: &'a Header,
-    pub sender: Address,
-    pub block_number: u64,
-    pub block_id: Option<[u8; 32]>,
-    pub state_override_set: &'a StateOverrideSet,
-    pub tracer: MonadTracer,
-    pub gas_specified: bool,
-}
-
-pub async fn eth_call(
-    request: EthCallRequest<'_>,
-    eth_call_executor: &EthCallExecutor,
-) -> CallResult {
-    let EthCallRequest {
-        chain_id,
-        transaction,
-        block_header,
-        sender,
-        block_number,
-        block_id,
-        state_override_set,
-        tracer,
-        gas_specified,
-    } = request;
-
-    if transaction.gas_limit() > block_header.gas_limit {
-        return CallResult::Failure(FailureCallResult {
-            error_code: EthCallResult::OtherError,
-            message: "gas limit too high".into(),
-            data: None,
-            ..Default::default()
-        });
-    }
-
-    let mut rlp_encoded_tx = vec![];
-    transaction.encode_2718(&mut rlp_encoded_tx);
-
-    let mut rlp_encoded_block_header = vec![];
-    block_header.encode(&mut rlp_encoded_block_header);
-
-    let mut rlp_encoded_sender = vec![];
-    sender.encode(&mut rlp_encoded_sender);
-
+unsafe fn bind_state_override(state_override_set: &StateOverrideSet) -> *mut monad_state_override {
     let override_ctx = unsafe { bindings::monad_state_override_create() };
+
     for (addr, obj) in state_override_set {
         let addr: &[u8] = addr.as_slice();
 
@@ -324,6 +300,57 @@ pub async fn eth_call(
             }
         }
     }
+
+    override_ctx
+}
+
+pub struct EthCallRequest<'a> {
+    pub chain_id: ChainId,
+    pub transaction: &'a TxEnvelope,
+    pub block_header: &'a Header,
+    pub sender: Address,
+    pub block_number: u64,
+    pub block_id: Option<[u8; 32]>,
+    pub state_override_set: &'a StateOverrideSet,
+    pub tracer: MonadTracer,
+    pub gas_specified: bool,
+}
+
+pub async fn eth_call(
+    request: EthCallRequest<'_>,
+    eth_call_executor: &EthCallExecutor,
+) -> CallResult {
+    let EthCallRequest {
+        chain_id,
+        transaction,
+        block_header,
+        sender,
+        block_number,
+        block_id,
+        state_override_set,
+        tracer,
+        gas_specified,
+    } = request;
+
+    if transaction.gas_limit() > block_header.gas_limit {
+        return CallResult::Failure(FailureCallResult {
+            error_code: EthCallResult::OtherError,
+            message: "gas limit too high".into(),
+            data: None,
+            ..Default::default()
+        });
+    }
+
+    let mut rlp_encoded_tx = vec![];
+    transaction.encode_2718(&mut rlp_encoded_tx);
+
+    let mut rlp_encoded_block_header = vec![];
+    block_header.encode(&mut rlp_encoded_block_header);
+
+    let mut rlp_encoded_sender = vec![];
+    sender.encode(&mut rlp_encoded_sender);
+
+    let override_ctx = unsafe { bind_state_override(state_override_set) };
 
     let chain_config = chain_id.to_ffi_chain_config();
 
@@ -617,6 +644,224 @@ pub async fn eth_trace_block_or_transaction(
         bindings::monad_executor_result_release(result);
 
         call_result
+    }
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BlockOverride {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub number: Option<U64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time: Option<U64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gas_limit: Option<U64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fee_recipient: Option<Address>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prev_randao: Option<B256>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_fee_per_gas: Option<U256>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blob_base_fee: Option<U256>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub withdrawals: Vec<Withdrawal>,
+}
+
+pub async fn eth_simulate_v1(
+    chain_id: ChainId,
+    senders: &Vec<Vec<Address>>,
+    calls: &Vec<Vec<TxEnvelope>>,
+    block_header: Header,
+    block_number: u64,
+    block_id: Option<[u8; 32]>,
+    eth_call_executor: &EthCallExecutor,
+    overrides: &[(&BlockOverride, &StateOverrideSet)],
+) -> SimulateResult {
+    assert_eq!(calls.len(), overrides.len());
+
+    let mut rlp_encoded_senders = vec![];
+    senders.encode(&mut rlp_encoded_senders);
+
+    let mut rlp_encoded_txns = vec![];
+    calls.encode(&mut rlp_encoded_txns);
+
+    let mut rlp_encoded_block_header = vec![];
+    block_header.encode(&mut rlp_encoded_block_header);
+
+    let rlp_encoded_block_id = alloy_rlp::encode(block_id.unwrap_or([0_u8; 32]));
+
+    let chain_config = chain_id.to_ffi_chain_config();
+
+    let state_overrides: Vec<*mut monad_state_override> = overrides
+        .iter()
+        .map(|(_, state_override)| unsafe { bind_state_override(state_override) })
+        .collect();
+
+    let block_overrides: Vec<*mut monad_block_override> = overrides
+        .iter()
+        .map(|(block_override, _)| {
+            let override_ctx = unsafe { bindings::monad_block_override_create() };
+
+            if let Some(number) = block_override.number {
+                unsafe {
+                    bindings::set_block_override_number(override_ctx, number.as_limbs()[0]);
+                }
+            }
+
+            if let Some(time) = block_override.time {
+                unsafe {
+                    bindings::set_block_override_time(override_ctx, time.as_limbs()[0]);
+                }
+            }
+
+            if let Some(gas_limit) = block_override.gas_limit {
+                unsafe {
+                    bindings::set_block_override_gas_limit(override_ctx, gas_limit.as_limbs()[0]);
+                }
+            }
+
+            if let Some(fee_recipient) = block_override.fee_recipient {
+                let fee_recipient_bytes: &[u8] = fee_recipient.as_slice();
+                unsafe {
+                    bindings::set_block_override_fee_recipient(
+                        override_ctx,
+                        fee_recipient_bytes.as_ptr(),
+                        fee_recipient_bytes.len(),
+                    );
+                }
+            }
+
+            if let Some(prev_randao) = block_override.prev_randao {
+                let prev_randao_vec = prev_randao.as_slice();
+                unsafe {
+                    bindings::set_block_override_prev_randao(
+                        override_ctx,
+                        prev_randao_vec.as_ptr(),
+                        prev_randao_vec.len(),
+                    );
+                }
+            }
+
+            if let Some(base_fee_per_gas) = block_override.base_fee_per_gas {
+                let base_fee_per_gas_vec = base_fee_per_gas.to_be_bytes_vec();
+                unsafe {
+                    bindings::set_block_override_base_fee_per_gas(
+                        override_ctx,
+                        base_fee_per_gas_vec.as_ptr(),
+                        base_fee_per_gas_vec.len(),
+                    );
+                }
+            }
+
+            if let Some(blob_base_fee) = block_override.blob_base_fee {
+                let blob_base_fee_vec = blob_base_fee.to_be_bytes_vec();
+                unsafe {
+                    bindings::set_block_override_blob_base_fee(
+                        override_ctx,
+                        blob_base_fee_vec.as_ptr(),
+                        blob_base_fee_vec.len(),
+                    );
+                }
+            }
+
+            for withdrawal in &block_override.withdrawals {
+                let address_bytes: &[u8] = withdrawal.address.as_slice();
+                unsafe {
+                    bindings::add_block_override_withdrawal(
+                        override_ctx,
+                        withdrawal.index,
+                        withdrawal.validator_index,
+                        withdrawal.amount,
+                        address_bytes.as_ptr(),
+                        address_bytes.len(),
+                    );
+                }
+            }
+
+            override_ctx
+        })
+        .collect();
+
+    let (send, recv) = channel();
+    let sender_ctx = Box::new(SenderContext { sender: send });
+
+    unsafe {
+        let sender_ctx_ptr = Box::into_raw(sender_ctx);
+
+        bindings::monad_executor_eth_simulate_submit(
+            eth_call_executor.eth_call_executor,
+            chain_config,
+            rlp_encoded_senders.as_ptr(),
+            rlp_encoded_senders.len(),
+            rlp_encoded_txns.as_ptr(),
+            rlp_encoded_txns.len(),
+            block_number,
+            rlp_encoded_block_header.as_ptr(),
+            rlp_encoded_block_header.len(),
+            rlp_encoded_block_id.as_ptr(),
+            rlp_encoded_block_id.len(),
+            state_overrides.as_ptr() as *const *const monad_state_override,
+            state_overrides.len(),
+            block_overrides.as_ptr() as *const *const monad_block_override,
+            block_overrides.len(),
+            Some(eth_call_submit_callback),
+            sender_ctx_ptr as *mut std::ffi::c_void,
+        );
+    }
+
+    let result = match recv.await {
+        Ok(r) => r,
+        Err(e) => {
+            for &ptr in &state_overrides {
+                unsafe { bindings::monad_state_override_destroy(ptr) };
+            }
+            warn!("callback from eth_simulate_v1 failed: {:?}", e);
+
+            return SimulateResult::Failure(FailureSimulateResult {
+                error_code: EthCallResult::OtherError,
+                message: "internal eth_simulate_v1 error".to_string(),
+                data: None,
+            });
+        }
+    };
+
+    unsafe {
+        let status_code = (*result).status_code;
+
+        let sim_result = match status_code {
+            ETH_CALL_SUCCESS => {
+                let output_data_len = (*result).encoded_trace_len;
+                let output_data = if output_data_len != 0 {
+                    std::slice::from_raw_parts((*result).encoded_trace, output_data_len).to_vec()
+                } else {
+                    vec![]
+                };
+
+                SimulateResult::Success(SuccessSimulateResult { output_data })
+            }
+            _ => {
+                let cstr_msg = CStr::from_ptr((*result).message.cast());
+                let message = match cstr_msg.to_str() {
+                    Ok(str) => String::from(str),
+                    Err(_) => String::from("execution error eth_simulate_v1 message invalid utf-8"),
+                };
+
+                SimulateResult::Failure(FailureSimulateResult {
+                    error_code: EthCallResult::OtherError,
+                    message,
+                    data: None,
+                })
+            }
+        };
+
+        bindings::monad_executor_result_release(result);
+
+        for &ptr in &state_overrides {
+            bindings::monad_state_override_destroy(ptr);
+        }
+
+        sim_result
     }
 }
 
