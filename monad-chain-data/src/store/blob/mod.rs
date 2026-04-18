@@ -20,7 +20,7 @@ pub use in_memory::InMemoryBlobStore;
 
 use crate::{
     error::{MonadChainDataError, Result},
-    store::common::Page,
+    store::common::{leak_table_name, Page},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -29,6 +29,11 @@ pub struct BlobTableId(&'static str);
 impl BlobTableId {
     pub const fn new(name: &'static str) -> Self {
         Self(name)
+    }
+
+    /// See [`leak_table_name`].
+    pub fn leaked(name: String) -> Self {
+        Self(leak_table_name(name))
     }
 
     pub const fn as_str(self) -> &'static str {

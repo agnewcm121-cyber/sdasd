@@ -18,7 +18,10 @@ mod in_memory;
 use bytes::Bytes;
 pub use in_memory::InMemoryMetaStore;
 
-use crate::{error::Result, store::common::Page};
+use crate::{
+    error::Result,
+    store::common::{leak_table_name, Page},
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct TableId(&'static str);
@@ -26,6 +29,11 @@ pub struct TableId(&'static str);
 impl TableId {
     pub const fn new(name: &'static str) -> Self {
         Self(name)
+    }
+
+    /// See [`leak_table_name`].
+    pub fn leaked(name: String) -> Self {
+        Self(leak_table_name(name))
     }
 
     pub const fn as_str(self) -> &'static str {
@@ -39,6 +47,11 @@ pub struct ScannableTableId(&'static str);
 impl ScannableTableId {
     pub const fn new(name: &'static str) -> Self {
         Self(name)
+    }
+
+    /// See [`leak_table_name`].
+    pub fn leaked(name: String) -> Self {
+        Self(leak_table_name(name))
     }
 
     pub const fn as_str(self) -> &'static str {

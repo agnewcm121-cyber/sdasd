@@ -18,3 +18,10 @@ pub struct Page {
     pub keys: Vec<Vec<u8>>,
     pub next_cursor: Option<Vec<u8>>,
 }
+
+/// Leaks a runtime-constructed table name into a `&'static str`. Intended for
+/// per-family table ids assembled at service construction, where the leak is
+/// bounded by startup.
+pub(crate) fn leak_table_name(name: String) -> &'static str {
+    Box::leak(name.into_boxed_str())
+}

@@ -21,7 +21,9 @@ use roaring::RoaringBitmap;
 use crate::{
     error::{MonadChainDataError, Result},
     primitives::state::LogId,
-    store::{BlobStore, BlobTable, KvTable, MetaStore, ScannableKvTable},
+    store::{
+        BlobStore, BlobTable, BlobTableId, KvTable, MetaStore, ScannableKvTable, ScannableTableId,
+    },
 };
 
 pub const LOCAL_ID_BITS: u32 = 24;
@@ -64,6 +66,14 @@ impl<M: MetaStore, B: BlobStore> BitmapTables<M, B> {
             page_blobs,
             open_streams,
         }
+    }
+
+    pub fn fragments_table(&self) -> ScannableTableId {
+        self.fragments.table
+    }
+
+    pub fn page_blob_table(&self) -> BlobTableId {
+        self.page_blobs.table
     }
 
     /// Stores one bitmap fragment for a block within the stream page it covers.

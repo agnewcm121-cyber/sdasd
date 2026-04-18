@@ -18,7 +18,7 @@ use roaring::RoaringBitmap;
 use crate::{
     engine::{
         bitmap::{decode_bitmap_blob, page_start_local, LOCAL_ID_BITS, STREAM_PAGE_LOCAL_ID_SPAN},
-        tables::LogTables,
+        tables::FamilyTables,
     },
     error::{MonadChainDataError, Result},
     logs::IndexedLogClause,
@@ -26,7 +26,7 @@ use crate::{
 };
 
 pub(crate) async fn load_clause_bitmap_for_shard<M: MetaStore, B: BlobStore>(
-    logs: &LogTables<M, B>,
+    logs: &FamilyTables<M, B>,
     clause: &IndexedLogClause,
     shard: u64,
     local_from: u32,
@@ -59,7 +59,7 @@ pub(crate) async fn load_clause_bitmap_for_shard<M: MetaStore, B: BlobStore>(
 }
 
 async fn load_bitmap_page<M: MetaStore, B: BlobStore>(
-    logs: &LogTables<M, B>,
+    logs: &FamilyTables<M, B>,
     stream_id: &str,
     page_start_local: u32,
     local_from: u32,
