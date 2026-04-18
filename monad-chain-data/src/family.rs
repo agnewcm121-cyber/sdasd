@@ -15,12 +15,26 @@
 
 use alloy_primitives::{Log, B256};
 
+use crate::primitives::EvmBlockHeader;
+
 pub type Hash32 = B256;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FinalizedBlock {
-    pub block_number: u64,
-    pub block_hash: Hash32,
-    pub parent_hash: Hash32,
+    pub header: EvmBlockHeader,
     pub logs_by_tx: Vec<Vec<Log>>,
+}
+
+impl FinalizedBlock {
+    pub fn block_number(&self) -> u64 {
+        self.header.number
+    }
+
+    pub fn block_hash(&self) -> Hash32 {
+        self.header.hash_slow()
+    }
+
+    pub fn parent_hash(&self) -> Hash32 {
+        self.header.parent_hash
+    }
 }
