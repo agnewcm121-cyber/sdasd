@@ -21,7 +21,7 @@ mod types;
 
 pub(crate) use indexed_query::execute_indexed_log_query;
 pub use ingest::LogIngestPlan;
-pub(crate) use materialize::{IndexedLogClause, LogMaterializer};
+pub(crate) use materialize::LogMaterializer;
 pub use materialize::{LogFilter, LogsRelations, QueryLogsRequest, QueryLogsResponse};
 pub(crate) use scan_query::execute_unfiltered_block_query;
 pub use types::{LogBlockHeader, LogEntry, RawLogEntry};
