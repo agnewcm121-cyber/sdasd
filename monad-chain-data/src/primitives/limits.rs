@@ -40,6 +40,22 @@ impl QueryLimits {
             max_block_range,
         }
     }
+
+    pub fn check_limit(&self, limit: usize) -> crate::error::Result<()> {
+        if limit == 0 {
+            return Err(crate::error::MonadChainDataError::InvalidRequest(
+                "limit must be at least 1",
+            ));
+        }
+        if limit > self.max_limit {
+            return Err(crate::error::MonadChainDataError::LimitExceeded {
+                kind: LimitExceededKind::Limit,
+                max_limit: self.max_limit,
+                max_block_range: self.max_block_range,
+            });
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
