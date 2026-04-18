@@ -21,7 +21,10 @@ use bytes::Bytes as RawBytes;
 use super::{LogBlockHeader, LogEntry, RawLogEntry};
 use crate::{
     blocks::Block,
-    engine::{clause::IndexedClause, tables::Tables},
+    engine::{
+        clause::{IndexedClause, IndexedFilter},
+        tables::Tables,
+    },
     error::{MonadChainDataError, Result},
     family::Hash32,
     primitives::{
@@ -96,8 +99,12 @@ impl LogFilter {
     pub fn has_indexed_clause(&self) -> bool {
         self.address.is_some() || self.topics.iter().any(Option::is_some)
     }
+}
 
-    pub(crate) fn indexed_clauses(&self) -> Vec<IndexedClause> {
+impl IndexedFilter for LogFilter {
+    type Record = LogEntry;
+
+    fn indexed_clauses(&self) -> Vec<IndexedClause> {
         const TOPIC_KINDS: [&str; 4] = ["topic0", "topic1", "topic2", "topic3"];
 
         let mut clauses = Vec::new();
@@ -127,7 +134,7 @@ impl LogFilter {
         clauses
     }
 
-    pub fn matches(&self, log: &LogEntry) -> bool {
+    fn matches(&self, log: &LogEntry) -> bool {
         if let Some(addresses) = &self.address {
             if !addresses.contains(&log.address) {
                 return false;

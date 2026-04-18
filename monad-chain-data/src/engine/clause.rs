@@ -34,3 +34,13 @@ impl IndexedClause {
             .collect()
     }
 }
+
+/// Per-domain indexed query contract. Implementers translate their
+/// domain-specific filter into engine clauses for bitmap lookup, and
+/// apply the exact post-filter on each candidate record.
+pub trait IndexedFilter {
+    type Record;
+
+    fn indexed_clauses(&self) -> Vec<IndexedClause>;
+    fn matches(&self, record: &Self::Record) -> bool;
+}
