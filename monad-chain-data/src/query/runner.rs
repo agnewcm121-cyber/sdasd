@@ -19,7 +19,6 @@ use crate::{
     logs::{LogMaterializer, QueryLogsRequest, QueryLogsResponse},
     primitives::range::ResolvedBlockWindow,
     store::{BlobStore, MetaStore},
-    QueryOrder,
 };
 
 /// Executes the block-scan fallback path for unindexed log queries.
@@ -34,7 +33,7 @@ pub async fn execute_unfiltered_block_query<M: MetaStore, B: BlobStore>(
     let mut logs = Vec::new();
     let mut cursor_block = request_from;
 
-    for block_number in block_range(window, request.order) {
+    for block_number in window.iter(request.order) {
         let (block_ref, block_logs) = materializer
             .load_filtered_block_logs_for_block(block_number, request)
             .await?;
@@ -52,13 +51,4 @@ pub async fn execute_unfiltered_block_query<M: MetaStore, B: BlobStore>(
         to_block: request_to,
         cursor_block,
     })
-}
-
-fn block_range(window: ResolvedBlockWindow, order: QueryOrder) -> impl Iterator<Item = u64> {
-    let range = window.low.number..=window.high.number;
-    let (fwd, rev) = match order {
-        QueryOrder::Ascending => (Some(range), None),
-        QueryOrder::Descending => (None, Some(range.rev())),
-    };
-    fwd.into_iter().flatten().chain(rev.into_iter().flatten())
 }
