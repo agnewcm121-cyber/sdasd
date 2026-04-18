@@ -18,10 +18,15 @@ use std::collections::BTreeSet;
 use crate::{
     error::{MonadChainDataError, Result},
     family::Hash32,
-    kernel::tables::BlockTables,
+    kernel::tables::{BlockTables, Tables},
     logs::LogEntry,
-    primitives::EvmBlockHeader,
-    store::MetaStore,
+    primitives::{
+        page::{QueryOrder, DEFAULT_QUERY_LIMIT},
+        range::ResolvedBlockWindow,
+        refs::BlockRef,
+        EvmBlockHeader,
+    },
+    store::{BlobStore, MetaStore},
 };
 
 /// A block as returned by queries: the full header payload plus the block
@@ -30,6 +35,77 @@ use crate::{
 pub struct Block {
     pub hash: Hash32,
     pub header: EvmBlockHeader,
+}
+
+/// Public block query in queryX spec semantics: `from_block`/`to_block` are
+/// the inclusive range start/end, with the lower/upper roles depending on
+/// `order`. Omitted bounds default to `"earliest"`/`"latest"` per order.
+/// The spec does not support filters or relations on `eth_queryBlocks`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QueryBlocksRequest {
+    pub from_block: Option<u64>,
+    pub to_block: Option<u64>,
+    pub order: QueryOrder,
+    /// Target block count. Defaults to [`DEFAULT_QUERY_LIMIT`].
+    pub limit: usize,
+}
+
+impl Default for QueryBlocksRequest {
+    fn default() -> Self {
+        Self {
+            from_block: None,
+            to_block: None,
+            order: QueryOrder::default(),
+            limit: DEFAULT_QUERY_LIMIT,
+        }
+    }
+}
+
+/// `from_block`/`to_block` mirror the request's spec semantics. `cursor_block`
+/// is the last block returned; pagination resumes from `cursor_block.number ± 1`
+/// per order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QueryBlocksResponse {
+    pub blocks: Vec<Block>,
+    pub from_block: BlockRef,
+    pub to_block: BlockRef,
+    pub cursor_block: BlockRef,
+}
+
+pub async fn execute_query_blocks<M: MetaStore, B: BlobStore>(
+    tables: &Tables<M, B>,
+    request: &QueryBlocksRequest,
+    window: ResolvedBlockWindow,
+) -> Result<QueryBlocksResponse> {
+    let (request_from, request_to) = window.request_endpoints(request.order);
+    let blocks_table = tables.blocks();
+    let mut blocks = Vec::new();
+    let mut cursor_block = request_from;
+
+    for block_number in window.iter(request.order) {
+        if blocks.len() >= request.limit {
+            break;
+        }
+        let record = blocks_table.load_record(block_number).await?.ok_or(
+            MonadChainDataError::MissingData("missing block record for query_blocks"),
+        )?;
+        let header = blocks_table
+            .load_header(block_number)
+            .await?
+            .ok_or(MonadChainDataError::MissingData("missing block header"))?;
+        cursor_block = BlockRef::from(&record);
+        blocks.push(Block {
+            hash: record.block_hash,
+            header,
+        });
+    }
+
+    Ok(QueryBlocksResponse {
+        blocks,
+        from_block: request_from,
+        to_block: request_to,
+        cursor_block,
+    })
 }
 
 /// Loads the blocks referenced by `logs` in ascending block-number order,
