@@ -16,11 +16,11 @@
 use roaring::RoaringBitmap;
 
 use crate::{
-    error::{MonadChainDataError, Result},
-    kernel::{
+    engine::{
         bitmap::{decode_bitmap_blob, page_start_local, LOCAL_ID_BITS, STREAM_PAGE_LOCAL_ID_SPAN},
         tables::LogTables,
     },
+    error::{MonadChainDataError, Result},
     logs::IndexedLogClause,
     store::{BlobStore, MetaStore},
 };
