@@ -33,7 +33,7 @@ pub use primitives::{
     limits::{LimitExceededKind, QueryLimits},
     page::{QueryOrder, DEFAULT_QUERY_LIMIT},
     refs::BlockRef,
-    state::{BlockRecord, FamilyWindowRecord, LogId, PrimaryId},
+    state::{BlockRecord, FamilyWindowRecord, LogId, PrimaryId, TxId},
     EvmBlockHeader,
 };
 pub use store::{InMemoryBlobStore, InMemoryMetaStore};

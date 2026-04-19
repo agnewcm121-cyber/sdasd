@@ -19,12 +19,14 @@
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Family {
     Log,
+    Tx,
 }
 
 impl Family {
     pub const fn prefix_str(self) -> &'static str {
         match self {
             Family::Log => "log",
+            Family::Tx => "tx",
         }
     }
 }
