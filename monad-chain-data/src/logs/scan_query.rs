@@ -14,7 +14,7 @@
 // along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 use crate::{
-    engine::tables::Tables,
+    engine::{query::family_runner::execute_unfiltered_block_family_query, tables::Tables},
     error::Result,
     logs::{LogMaterializer, QueryLogsRequest, QueryLogsResponse},
     primitives::range::ResolvedBlockWindow,
@@ -28,27 +28,19 @@ pub async fn execute_unfiltered_block_query<M: MetaStore, B: BlobStore>(
     window: ResolvedBlockWindow,
 ) -> Result<QueryLogsResponse> {
     let materializer = LogMaterializer::new(tables);
-    let target_log_count = request.limit;
-    let (request_from, request_to) = window.request_endpoints(request.order);
-    let mut logs = Vec::new();
-    let mut cursor_block = request_from;
-
-    for block_number in window.iter(request.order) {
-        let (block_ref, block_logs) = materializer
-            .load_filtered_block_logs_for_block(block_number, request)
-            .await?;
-        logs.extend(block_logs);
-        cursor_block = block_ref;
-        if logs.len() >= target_log_count {
-            break;
-        }
-    }
-
+    let outcome = execute_unfiltered_block_family_query(
+        &materializer,
+        &request.filter,
+        window,
+        request.order,
+        request.limit,
+    )
+    .await?;
     Ok(QueryLogsResponse {
-        logs,
+        logs: outcome.records,
         blocks: Vec::new(),
-        from_block: request_from,
-        to_block: request_to,
-        cursor_block,
+        from_block: outcome.from_block,
+        to_block: outcome.to_block,
+        cursor_block: outcome.cursor_block,
     })
 }
