@@ -19,9 +19,7 @@ use alloy_consensus::Transaction;
 use alloy_primitives::Address;
 use bytes::Bytes as RawBytes;
 
-use super::types::{
-    decode_envelope, selector_from_envelope, BlockTxHeader, StoredTxEnvelope, TxEntry,
-};
+use super::types::{selector_from_envelope, BlockTxHeader, StoredTxEnvelope, TxEntry};
 use crate::{
     blocks::Block,
     engine::{
@@ -137,9 +135,9 @@ impl IndexedFilter for TxFilter {
         }
 
         // Contract-creation txs and bad envelopes do not match a `to` or
-        // `selector` filter; parse once and reuse for both.
+        // `selector` filter; decode once and reuse for both.
         if self.to.is_some() || self.selector.is_some() {
-            let Ok(envelope) = decode_envelope(&tx.signed_tx_bytes) else {
+            let Ok(envelope) = tx.envelope() else {
                 return false;
             };
 
