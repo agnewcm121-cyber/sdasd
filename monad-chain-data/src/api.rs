@@ -33,8 +33,8 @@ use crate::{
     },
     store::{BlobStore, MetaStore},
     txs::{
-        execute_indexed_tx_query, execute_unfiltered_block_tx_query, QueryTransactionsRequest,
-        QueryTransactionsResponse, TxIngestPlan,
+        execute_indexed_tx_query, execute_unfiltered_block_tx_query, load_txs_by_positions,
+        QueryTransactionsRequest, QueryTransactionsResponse, TxIngestPlan,
     },
 };
 
@@ -192,6 +192,14 @@ impl<M: MetaStore, B: BlobStore> MonadChainDataService<M, B> {
             response.blocks = load_blocks_by_numbers(
                 self.tables.blocks(),
                 response.logs.iter().map(|l| l.block_number),
+            )
+            .await?;
+        }
+
+        if request.relations.transactions {
+            response.transactions = load_txs_by_positions(
+                &self.tables,
+                response.logs.iter().map(|l| (l.block_number, l.tx_index)),
             )
             .await?;
         }

@@ -39,6 +39,7 @@ pub async fn execute_unfiltered_block_query<M: MetaStore, B: BlobStore>(
     Ok(QueryLogsResponse {
         logs: outcome.records,
         blocks: Vec::new(),
+        transactions: Vec::new(),
         from_block: outcome.from_block,
         to_block: outcome.to_block,
         cursor_block: outcome.cursor_block,
