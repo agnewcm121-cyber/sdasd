@@ -67,9 +67,13 @@ pub enum BuildTarget<'a, PT: PubKey> {
         group_id: GroupId,
         recipient: &'a NodeId<PT>,
     },
-    // raptorcast to a set of full nodes, assuming equal stake
-    // distribution
-    FullNodeRaptorCast(SecondaryBroadcastGroup<'a, PT>),
+    // raptorcast to a set of full nodes. In regular mode, chunks are
+    // assigned round-robin; in deterministic mode, chunks are
+    // assigned by the seeded shuffle of the full-node group.
+    FullNodeRaptorCast {
+        group: SecondaryBroadcastGroup<'a, PT>,
+        mode: RaptorcastMode,
+    },
 }
 
 impl<'a, PT: PubKey> BuildTarget<'a, PT> {
@@ -82,6 +86,23 @@ impl<'a, PT: PubKey> BuildTarget<'a, PT> {
 
     pub fn deterministic_raptorcast(group: PrimaryBroadcastGroup<'a, PT>, round: Round) -> Self {
         BuildTarget::Raptorcast {
+            group,
+            mode: RaptorcastMode::Deterministic { round },
+        }
+    }
+
+    pub fn fullnode_raptorcast(group: SecondaryBroadcastGroup<'a, PT>) -> Self {
+        BuildTarget::FullNodeRaptorCast {
+            group,
+            mode: RaptorcastMode::Regular,
+        }
+    }
+
+    pub fn deterministic_fullnode_raptorcast(
+        group: SecondaryBroadcastGroup<'a, PT>,
+        round: Round,
+    ) -> Self {
+        BuildTarget::FullNodeRaptorCast {
             group,
             mode: RaptorcastMode::Deterministic { round },
         }
@@ -100,7 +121,7 @@ impl<'a, PT: PubKey> BuildTarget<'a, PT> {
                 Box::new(group.iter().map(|(n, _)| n))
             }
             BuildTarget::PointToPoint { recipient, .. } => Box::new(std::iter::once(*recipient)),
-            BuildTarget::FullNodeRaptorCast(group) => Box::new(group.iter()),
+            BuildTarget::FullNodeRaptorCast { group, .. } => Box::new(group.iter()),
         }
     }
 
@@ -109,7 +130,7 @@ impl<'a, PT: PubKey> BuildTarget<'a, PT> {
             BuildTarget::Broadcast(group) | BuildTarget::Raptorcast { group, .. } => {
                 group.group_id()
             }
-            BuildTarget::FullNodeRaptorCast(group) => group.group_id(),
+            BuildTarget::FullNodeRaptorCast { group, .. } => group.group_id(),
             BuildTarget::PointToPoint { group_id, .. } => *group_id,
         }
     }
@@ -511,6 +532,18 @@ impl<'a, PT: PubKey> SecondaryBroadcastGroup<'a, PT> {
 
     pub fn group_id(&self) -> GroupId {
         GroupId::Secondary(self.round)
+    }
+
+    pub fn publisher(&self) -> &NodeId<PT> {
+        self.publisher
+    }
+
+    pub fn round(&self) -> Round {
+        self.round
+    }
+
+    pub fn len(&self) -> NonZero<usize> {
+        self.group.len()
     }
 }
 
