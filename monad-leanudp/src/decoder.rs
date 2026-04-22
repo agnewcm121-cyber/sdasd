@@ -23,7 +23,7 @@ use zerocopy::FromBytes;
 
 use crate::{
     metrics::*,
-    pool::{EvictionKind, FragmentInput, IdentityUsage, MessagePool, MessageStatus, PoolConfig},
+    pool::{EvictionKind, FragmentInput, MessagePool, MessageStatus, PoolConfig},
     Config, FragmentPolicy, IdentityScore, PacketHeader, LEANUDP_HEADER_SIZE,
     LEANUDP_PROTOCOL_VERSION,
 };
@@ -221,12 +221,12 @@ where
             priority_pool: MessagePool::new(
                 PoolConfig::from_config(config, config.max_priority_messages),
                 priority_pool_rng,
-                IdentityUsage::for_priority_pool(config),
+                config.max_messages_per_identity,
             ),
             regular_pool: MessagePool::new(
                 PoolConfig::from_config(config, config.max_regular_messages),
                 regular_pool_rng,
-                IdentityUsage::for_regular_pool(config),
+                config.max_messages_per_identity,
             ),
             identity_score,
             clock,

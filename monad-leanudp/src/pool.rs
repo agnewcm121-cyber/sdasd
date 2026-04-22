@@ -21,10 +21,6 @@ use std::{
 
 use bytes::{Bytes, BytesMut};
 use indexmap::IndexMap;
-use monad_dynamic_cap::{
-    effective_limit as dynamic_cap_effective_limit, update_pressure_mode, DynamicCapConfig,
-    DynamicCapIdentity,
-};
 use monad_executor::MetricDef;
 use rand::{CryptoRng, Rng as _, RngCore};
 
@@ -34,9 +30,6 @@ use crate::{
     metrics::*,
     Config, FragmentType,
 };
-
-const PRIORITY_DYNAMIC_CAP_BOOTSTRAP_LIMIT: usize = 10;
-const REGULAR_DYNAMIC_CAP_BOOTSTRAP_LIMIT: usize = 10;
 
 macro_rules! ensure {
     ($condition:expr, $error:expr $(,)?) => {
@@ -124,207 +117,6 @@ pub(crate) enum MessageStatus {
     Stale,
 }
 
-pub(crate) trait IdentityLimitPolicy<I>
-where
-    I: Eq + Hash + Clone + Ord,
-{
-    fn limit_for_new_message(
-        &mut self,
-        identity: &I,
-        pool_size: usize,
-        pool_max_size: usize,
-    ) -> usize;
-
-    fn record_service(&mut self, identity: &I);
-
-    fn on_identity_removed(&mut self, identity: &I);
-}
-
-pub(crate) struct DynamicCapIdentityLimitPolicy<I>
-where
-    I: Eq + Hash + Clone + Ord,
-{
-    max_messages_per_identity: usize,
-    dynamic_cap_enforced: bool,
-    dynamic_cap_cfg: DynamicCapConfig,
-    dynamic_cap: HashMap<I, DynamicCapIdentity>,
-    service_sequence: u64,
-}
-
-impl<I> DynamicCapIdentityLimitPolicy<I>
-where
-    I: Eq + Hash + Clone + Ord,
-{
-    fn new(max_messages_per_identity: usize, bootstrap_limit: usize) -> Self {
-        let dynamic_cap_cfg = DynamicCapConfig {
-            bootstrap_limit,
-            ..DynamicCapConfig::default()
-        };
-        dynamic_cap_cfg.validate();
-        Self {
-            max_messages_per_identity,
-            dynamic_cap_enforced: false,
-            dynamic_cap_cfg,
-            dynamic_cap: HashMap::new(),
-            service_sequence: 0,
-        }
-    }
-
-    fn for_priority_pool(config: &Config) -> Self {
-        Self::new(
-            config.max_messages_per_identity,
-            PRIORITY_DYNAMIC_CAP_BOOTSTRAP_LIMIT,
-        )
-    }
-
-    fn for_regular_pool(config: &Config) -> Self {
-        Self::new(
-            config.max_messages_per_identity,
-            REGULAR_DYNAMIC_CAP_BOOTSTRAP_LIMIT,
-        )
-    }
-}
-
-impl<I> IdentityLimitPolicy<I> for DynamicCapIdentityLimitPolicy<I>
-where
-    I: Eq + Hash + Clone + Ord,
-{
-    fn limit_for_new_message(
-        &mut self,
-        identity: &I,
-        pool_size: usize,
-        pool_max_size: usize,
-    ) -> usize {
-        self.dynamic_cap_enforced = update_pressure_mode(
-            self.dynamic_cap_enforced,
-            pool_size,
-            pool_max_size,
-            1,
-            &self.dynamic_cap_cfg,
-        );
-
-        let share = self.dynamic_cap.get_mut(identity).map_or(0.0, |state| {
-            state.decayed_share(self.service_sequence, &self.dynamic_cap_cfg)
-        });
-        dynamic_cap_effective_limit(
-            self.max_messages_per_identity,
-            pool_max_size,
-            self.dynamic_cap_enforced,
-            share,
-            &self.dynamic_cap_cfg,
-        )
-    }
-
-    fn record_service(&mut self, identity: &I) {
-        self.service_sequence = self.service_sequence.saturating_add(1);
-        let service_seq = self.service_sequence;
-        self.dynamic_cap
-            .entry(identity.clone())
-            .or_insert_with(|| DynamicCapIdentity::new(service_seq))
-            .observe_service(service_seq, &self.dynamic_cap_cfg);
-    }
-
-    fn on_identity_removed(&mut self, identity: &I) {
-        self.dynamic_cap.remove(identity);
-    }
-}
-
-pub(crate) struct IdentityUsage<I, L = DynamicCapIdentityLimitPolicy<I>>
-where
-    I: Eq + Hash + Clone + Ord,
-    L: IdentityLimitPolicy<I>,
-{
-    message_counts: HashMap<I, usize>,
-    limit_policy: L,
-}
-
-impl<I> IdentityUsage<I>
-where
-    I: Eq + Hash + Clone + Ord,
-{
-    pub(crate) fn for_priority_pool(config: &Config) -> Self {
-        Self::with_limit_policy(DynamicCapIdentityLimitPolicy::for_priority_pool(config))
-    }
-
-    pub(crate) fn for_regular_pool(config: &Config) -> Self {
-        Self::with_limit_policy(DynamicCapIdentityLimitPolicy::for_regular_pool(config))
-    }
-}
-
-impl<I, L> IdentityUsage<I, L>
-where
-    I: Eq + Hash + Clone + Ord,
-    L: IdentityLimitPolicy<I>,
-{
-    pub(crate) fn with_limit_policy(limit_policy: L) -> Self {
-        Self {
-            message_counts: HashMap::new(),
-            limit_policy,
-        }
-    }
-
-    pub(crate) fn identity_count(&self, identity: &I) -> usize {
-        self.message_counts
-            .get(identity)
-            .copied()
-            .unwrap_or_default()
-    }
-
-    pub(crate) fn record_service(&mut self, identity: &I) {
-        self.limit_policy.record_service(identity);
-    }
-
-    pub(crate) fn limit_for_new_message(
-        &mut self,
-        identity: &I,
-        pool_size: usize,
-        pool_max_size: usize,
-    ) -> usize {
-        self.limit_policy
-            .limit_for_new_message(identity, pool_size, pool_max_size)
-    }
-
-    pub(crate) fn is_at_limit(
-        &mut self,
-        identity: &I,
-        pool_size: usize,
-        pool_max_size: usize,
-    ) -> bool {
-        self.identity_count(identity)
-            >= self.limit_for_new_message(identity, pool_size, pool_max_size)
-    }
-
-    pub(crate) fn increment_identity_count(&mut self, identity: &I) {
-        *self.message_counts.entry(identity.clone()).or_insert(0) += 1;
-    }
-
-    pub(crate) fn decrement_identity_count(&mut self, identity: &I) {
-        let count = self
-            .message_counts
-            .get_mut(identity)
-            .expect("identity count must exist for active message");
-        *count -= 1;
-        if *count == 0 {
-            self.message_counts.remove(identity);
-            self.limit_policy.on_identity_removed(identity);
-        }
-    }
-
-    pub(crate) fn ensure_identity_capacity(
-        &mut self,
-        identity: &I,
-        pool_size: usize,
-        pool_max_size: usize,
-    ) -> Result<(), DecodeError> {
-        let limit = self.limit_for_new_message(identity, pool_size, pool_max_size);
-        ensure!(
-            self.identity_count(identity) < limit,
-            DecodeError::IdentityLimitExceeded { max: limit }
-        );
-        Ok(())
-    }
-}
-
 pub(crate) struct MessagePool<I, R>
 where
     I: Eq + Hash + Clone + Ord,
@@ -337,18 +129,46 @@ where
     eviction_index_by_identity: BTreeMap<I, BTreeSet<(Instant, u16)>>,
     cfg: PoolConfig,
     rng: R,
-    identity_usage: IdentityUsage<I>,
+    message_counts: HashMap<I, usize>,
+    max_messages_per_identity: usize,
 }
 
 impl<I: Eq + Hash + Clone + Ord, R: CryptoRng + RngCore> MessagePool<I, R> {
-    pub(crate) fn new(cfg: PoolConfig, rng: R, identity_usage: IdentityUsage<I>) -> Self {
+    pub(crate) fn new(cfg: PoolConfig, rng: R, max_messages_per_identity: usize) -> Self {
         Self {
             messages: IndexMap::new(),
             eviction_index: BTreeSet::new(),
             eviction_index_by_identity: BTreeMap::new(),
             cfg,
             rng,
-            identity_usage,
+            message_counts: HashMap::new(),
+            max_messages_per_identity,
+        }
+    }
+
+    pub(crate) fn identity_count(&self, identity: &I) -> usize {
+        self.message_counts
+            .get(identity)
+            .copied()
+            .unwrap_or_default()
+    }
+
+    fn is_at_identity_limit(&self, identity: &I) -> bool {
+        self.identity_count(identity) >= self.max_messages_per_identity
+    }
+
+    fn increment_identity_count(&mut self, identity: &I) {
+        *self.message_counts.entry(identity.clone()).or_insert(0) += 1;
+    }
+
+    fn decrement_identity_count(&mut self, identity: &I) {
+        let count = self
+            .message_counts
+            .get_mut(identity)
+            .expect("identity count must exist for active message");
+        *count -= 1;
+        if *count == 0 {
+            self.message_counts.remove(identity);
         }
     }
 
@@ -367,18 +187,14 @@ impl<I: Eq + Hash + Clone + Ord, R: CryptoRng + RngCore> MessagePool<I, R> {
         MessageStatus::Stale
     }
 
-    pub(crate) fn ensure_identity_capacity(&mut self, identity: &I) -> Result<(), DecodeError> {
-        let pool_size = self.messages.len();
-        let pool_max_size = self.cfg.max_messages;
-        self.identity_usage
-            .ensure_identity_capacity(identity, pool_size, pool_max_size)
-    }
-
-    pub(crate) fn is_at_identity_limit(&mut self, identity: &I) -> bool {
-        let pool_size = self.messages.len();
-        let pool_max_size = self.cfg.max_messages;
-        self.identity_usage
-            .is_at_limit(identity, pool_size, pool_max_size)
+    pub(crate) fn ensure_identity_capacity(&self, identity: &I) -> Result<(), DecodeError> {
+        ensure!(
+            self.identity_count(identity) < self.max_messages_per_identity,
+            DecodeError::IdentityLimitExceeded {
+                max: self.max_messages_per_identity,
+            }
+        );
+        Ok(())
     }
 
     pub(crate) fn evict_one_stale_for_identity_if_limited(
@@ -390,10 +206,6 @@ impl<I: Eq + Hash + Clone + Ord, R: CryptoRng + RngCore> MessagePool<I, R> {
             return false;
         }
         self.evict_stale_for_identity(identity, now)
-    }
-
-    pub(crate) fn record_identity_service(&mut self, identity: &I) {
-        self.identity_usage.record_service(identity);
     }
 
     pub(crate) fn evict_before_admission(&mut self, now: Instant) -> Option<EvictionKind> {
@@ -447,8 +259,7 @@ impl<I: Eq + Hash + Clone + Ord, R: CryptoRng + RngCore> MessagePool<I, R> {
                 return (Err(DecodeError::PoolFull), evicted);
             }
             self.insert_message(key.clone(), now);
-            self.identity_usage
-                .increment_identity_count(&input.identity);
+            self.increment_identity_count(&input.identity);
         }
 
         (self.decode(input), evicted)
@@ -563,7 +374,6 @@ impl<I: Eq + Hash + Clone + Ord, R: CryptoRng + RngCore> MessagePool<I, R> {
             return Ok(DecodeOutcome::Pending);
         }
 
-        self.record_identity_service(&key.0);
         let state = self
             .remove_message(&key)
             .expect("message must exist when extracting");
@@ -584,7 +394,7 @@ impl<I: Eq + Hash + Clone + Ord, R: CryptoRng + RngCore> MessagePool<I, R> {
         if should_remove_identity {
             self.eviction_index_by_identity.remove(&key.0);
         }
-        self.identity_usage.decrement_identity_count(&key.0);
+        self.decrement_identity_count(&key.0);
         Some(state)
     }
 
@@ -600,12 +410,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn completing_last_message_does_not_leave_dynamic_cap_state_behind() {
+    fn completing_last_message_clears_identity_tracking() {
         let config = Config::default();
         let mut pool = MessagePool::new(
             PoolConfig::from_config(&config, config.max_regular_messages),
             StdRng::seed_from_u64(1),
-            IdentityUsage::for_regular_pool(&config),
+            config.max_messages_per_identity,
         );
         let identity = 7u64;
         let msg_id = 11u16;
@@ -627,8 +437,7 @@ mod tests {
             Ok(DecodeOutcome::Complete(Bytes::from_static(b"done")))
         );
         assert_eq!(evicted, None);
-        assert_eq!(pool.identity_usage.identity_count(&identity), 0);
-        assert!(pool.identity_usage.limit_policy.dynamic_cap.is_empty());
-        assert_eq!(pool.identity_usage.limit_policy.service_sequence, 1);
+        assert_eq!(pool.identity_count(&identity), 0);
+        assert!(pool.message_counts.is_empty());
     }
 }
