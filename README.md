@@ -56,7 +56,7 @@ The most straightforward way to start a consensus client + an execution client +
 
 #### Requirements
 
-* x86-64-v3 / AVX2-capable processor - the Monad client is developed exclusively against x86 processors. Emulation techniques for other processors, e.g. ARM (Macbooks) are possible but not supported here
+* x86-64-v3 / AVX2-capable processor - the Monad client is developed exclusively against x86-64 processors. Emulation techniques for other processors, e.g. ARM (Macbooks) are possible but not supported here
 * 4+ physical cores (building times will be faster with more cores and higher clock speed)
 * 60 GB+ available hard drive space - Docker builds are about 500 MB each, but the build cache can consume 50 GB+.
 
